@@ -11,6 +11,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Card } from './ui';
+import WorryBalloon from './WorryBalloon';
+import { useLanguage } from '../i18n/LanguageContext';
 import {
   IconGround,
   IconHeart,
@@ -20,7 +22,7 @@ import {
   IconWave,
 } from './icons';
 
-type GameTab = 'ripples' | 'breath' | 'match' | 'grid';
+type GameTab = 'ripples' | 'breath' | 'match' | 'grid' | 'worry';
 
 interface Orb {
   id: number;
@@ -198,6 +200,7 @@ function useCalmAudio(soundOn: boolean) {
 }
 
 export default function CalmGames({ compact = false }: { compact?: boolean }) {
+  const { t } = useLanguage();
   const [tab, setTab] = useState<GameTab>('ripples');
   const [soundOn, setSoundOn] = useState(true);
   const { playTone, playChord } = useCalmAudio(soundOn);
@@ -417,7 +420,7 @@ export default function CalmGames({ compact = false }: { compact?: boolean }) {
 
       {/* Mode Tabs */}
       <div
-        className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4"
+        className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-5"
         role="tablist"
         aria-label="Choose a calming game"
       >
@@ -427,6 +430,7 @@ export default function CalmGames({ compact = false }: { compact?: boolean }) {
             { id: 'breath', label: 'Breath orb' },
             { id: 'match', label: 'Memory match' },
             { id: 'grid', label: 'Zen grid' },
+            { id: 'worry', label: t('worry.tab') },
           ] as const
         ).map((item) => (
           <button
@@ -722,6 +726,8 @@ export default function CalmGames({ compact = false }: { compact?: boolean }) {
       )}
 
       {/* GAME 4: Harmonic Zen Grid */}
+      {tab === 'worry' && <WorryBalloon />}
+
       {tab === 'grid' && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">

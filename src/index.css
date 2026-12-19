@@ -440,3 +440,22 @@ button, a, input, textarea, select, summary, [tabindex] {
 @media (prefers-reduced-motion: reduce) {
   .about-orb { animation: none; }
 }
+
+/* Worry Balloon: drifts up and fades; reduced motion fades in place. */
+@keyframes worry-float {
+  0% { transform: translateY(0); opacity: 1; }
+  100% { transform: translateY(-14rem); opacity: 0; }
+}
+@keyframes worry-fade {
+  0% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.worry-balloon {
+  animation: worry-float 7s ease-in forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .worry-balloon {
+    animation-name: worry-fade;
+    animation-duration: 4s !important;
+  }
+}
