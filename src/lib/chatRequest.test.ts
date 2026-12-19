@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { buildChatRequest, buildKeylessChatRequest } from './chatRequest';
+import {
+  buildChatRequest,
+  buildKeylessChatRequest,
+  getReplyLimits,
+  DEFAULT_MAX_TOKENS,
+  VOICE_MAX_TOKENS,
+} from './chatRequest';
 import { KEYLESS_MODELS } from './chatProvider';
 
 const messages = [{ role: 'user' as const, content: 'hello' }];
@@ -40,5 +46,32 @@ describe('buildChatRequest provider separation', () => {
     expect(headers.Authorization).toBe(`Bearer ${KEY}`);
     expect(String(req.init.body)).toContain('hello');
     expect(String(req.init.body)).not.toContain(KEY);
+  });
+});
+
+describe('voice mode reply limits', () => {
+  it('keeps text mode unchanged', () => {
+    const limits = getReplyLimits(false, 'I feel anxious');
+    expect(limits.promptSuffix).toBe('');
+    expect(limits.maxTokens).toBe(DEFAULT_MAX_TOKENS);
+  });
+
+  it('shortens replies in voice mode', () => {
+    const limits = getReplyLimits(true, 'I feel anxious');
+    expect(limits.promptSuffix).toContain('2-3 short');
+    expect(limits.maxTokens).toBe(VOICE_MAX_TOKENS);
+  });
+
+  it('does not shorten crisis responses in voice mode', () => {
+    const limits = getReplyLimits(true, 'I want to die');
+    expect(limits.promptSuffix).toBe('');
+    expect(limits.maxTokens).toBe(DEFAULT_MAX_TOKENS);
+  });
+
+  it('passes max_tokens through to every provider request', () => {
+    const own = buildChatRequest('own-key', KEY, 'm', messages, 'https://x', VOICE_MAX_TOKENS);
+    expect(String(own.init.body)).toContain(`"max_tokens":${VOICE_MAX_TOKENS}`);
+    const keyless = buildChatRequest('keyless', KEY, 'x', messages, 'https://x');
+    expect(String(keyless.init.body)).toContain(`"max_tokens":${DEFAULT_MAX_TOKENS}`);
   });
 });

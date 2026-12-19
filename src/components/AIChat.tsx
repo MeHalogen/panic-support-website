@@ -27,7 +27,7 @@ import {
   type ChatProvider,
   type KeylessModelOption,
 } from '../lib/chatProvider';
-import { buildKeylessChatRequest, buildChatRequest } from '../lib/chatRequest';
+import { buildKeylessChatRequest, buildChatRequest, getReplyLimits } from '../lib/chatRequest';
 import { generateLocalCbtReply } from '../lib/localCbtCoach';
 import {
   CHAT_SEND_RULE,
@@ -407,17 +407,22 @@ export default function AIChat({
           }
         }
         history.push({ role: 'user', content: text });
-        const apiMessages: ApiMsg[] = [{ role: 'system', content: SYSTEM_PROMPT }, ...history];
+        const { promptSuffix, maxTokens } = getReplyLimits(speakReplies, text);
+        const apiMessages: ApiMsg[] = [
+          { role: 'system', content: SYSTEM_PROMPT + promptSuffix },
+          ...history,
+        ];
 
         const request =
           provider === 'keyless'
-            ? buildKeylessChatRequest(chosenOption, apiMessages)
+            ? buildKeylessChatRequest(chosenOption, apiMessages, maxTokens)
             : buildChatRequest(
                 'own-key',
                 key,
                 getStoredModel(),
                 apiMessages,
                 window.location.origin,
+                maxTokens,
               );
 
         const controller = new AbortController();

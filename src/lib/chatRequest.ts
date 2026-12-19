@@ -17,6 +17,34 @@ export interface ChatApiMessage {
   content: string;
 }
 
+/** Default reply cap for text chat. */
+export const DEFAULT_MAX_TOKENS = 600;
+/** Lower reply cap used only when spoken replies (voice mode) are on. */
+export const VOICE_MAX_TOKENS = 250;
+
+/** Appended to the system prompt in voice mode so replies stay short to listen to. */
+export const VOICE_MODE_PROMPT = `
+
+Voice mode: the reply will be read aloud. Answer in at most 2-3 short, warm sentences with no lists or markdown. If the person describes a crisis, self-harm, or urges to harm themselves or others, ignore this length limit and give the full safety guidance.`;
+
+const CRISIS_PATTERN =
+  /\b(suicide|suicidal|kill myself|end my life|self.?harm|hurt myself|want to die|better off dead)\b/i;
+
+/**
+ * Chooses the system-prompt suffix and token cap for a message. Voice mode
+ * shortens replies; messages that look like a crisis are never shortened so
+ * safety guidance is not truncated. Text mode is unchanged.
+ */
+export function getReplyLimits(
+  voiceMode: boolean,
+  userText: string,
+): { promptSuffix: string; maxTokens: number } {
+  if (voiceMode && !CRISIS_PATTERN.test(userText)) {
+    return { promptSuffix: VOICE_MODE_PROMPT, maxTokens: VOICE_MAX_TOKENS };
+  }
+  return { promptSuffix: '', maxTokens: DEFAULT_MAX_TOKENS };
+}
+
 export interface ChatRequest {
   url: string;
   init: RequestInit;
@@ -25,6 +53,7 @@ export interface ChatRequest {
 export function buildKeylessChatRequest(
   option: KeylessModelOption,
   messages: ChatApiMessage[],
+  maxTokens: number = DEFAULT_MAX_TOKENS,
 ): ChatRequest {
   if (option.backend === 'llm7') {
     return {
@@ -35,7 +64,7 @@ export function buildKeylessChatRequest(
         body: JSON.stringify({
           model: option.model,
           messages,
-          max_tokens: 600,
+          max_tokens: maxTokens,
         }),
       },
     };
@@ -48,7 +77,7 @@ export function buildKeylessChatRequest(
       body: JSON.stringify({
         model: option.model || 'openai',
         messages,
-        max_tokens: 600,
+        max_tokens: maxTokens,
       }),
     },
   };
@@ -60,13 +89,14 @@ export function buildChatRequest(
   model: string,
   messages: ChatApiMessage[],
   origin: string,
+  maxTokens: number = DEFAULT_MAX_TOKENS,
 ): ChatRequest {
   if (provider === 'keyless') {
     if (model.startsWith('llm7:')) {
-      return buildKeylessChatRequest(resolveKeylessModel(model), messages);
+      return buildKeylessChatRequest(resolveKeylessModel(model), messages, maxTokens);
     }
     if (model.startsWith('pollinations:')) {
-      return buildKeylessChatRequest(resolveKeylessModel(model), messages);
+      return buildKeylessChatRequest(resolveKeylessModel(model), messages, maxTokens);
     }
     // Preserve direct Pollinations fallback for plain model strings.
     return {
@@ -74,7 +104,7 @@ export function buildChatRequest(
       init: {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: 'openai', messages, max_tokens: 600 }),
+        body: JSON.stringify({ model: 'openai', messages, max_tokens: maxTokens }),
       },
     };
   }
@@ -88,7 +118,7 @@ export function buildChatRequest(
         'HTTP-Referer': origin,
         'X-Title': 'Panic Support Website',
       },
-      body: JSON.stringify({ model, messages, max_tokens: 600 }),
+      body: JSON.stringify({ model, messages, max_tokens: maxTokens }),
     },
   };
 }
