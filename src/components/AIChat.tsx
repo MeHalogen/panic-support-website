@@ -102,6 +102,26 @@ const SYSTEM_PROMPT = `You are a supportive CBT (cognitive behavioral therapy) r
 - Encourage professional care as a complement to self-help, never as a replacement.
 - Avoid feeding reassurance-seeking loops; help build tolerance of uncertainty and valued action.`;
 
+/** Three breathing dots; static (no animation) under prefers-reduced-motion. */
+export function TypingIndicator() {
+  return (
+    <span
+      role="status"
+      aria-label="Thinking… (চিন্তা করছি…)"
+      className="inline-flex items-center gap-1.5"
+    >
+      {[0, 1, 2].map((i) => (
+        <span
+          key={i}
+          aria-hidden="true"
+          className="h-2 w-2 rounded-full bg-glow-300/80 animate-pulse motion-reduce:animate-none"
+          style={{ animationDelay: `${i * 200}ms` }}
+        />
+      ))}
+    </span>
+  );
+}
+
 interface ApiMsg {
   role: 'system' | 'user' | 'assistant';
   content: string;
@@ -166,6 +186,8 @@ export default function AIChat({
 
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  // Shown immediately while a reply is pending; the saved message replaces it.
+  const [pendingUserText, setPendingUserText] = useState('');
   const [error, setError] = useState('');
   const [failedDraft, setFailedDraft] = useState('');
   const [showPrompts, setShowPrompts] = useState(false);
@@ -377,6 +399,7 @@ export default function AIChat({
     setError('');
     setFailedDraft('');
     setSending(true);
+    setPendingUserText(opts?.skipUserRecord ? '' : text);
     setInput('');
     setShowPrompts(false);
 
@@ -488,6 +511,7 @@ export default function AIChat({
       );
     } finally {
       setSending(false);
+      setPendingUserText('');
     }
   };
 
@@ -840,10 +864,21 @@ export default function AIChat({
               );
             })}
 
+            {sending && pendingUserText && (
+              <div className="flex justify-end" data-testid="pending-user-message">
+                <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-glow-400/90 px-4 py-2.5 text-sm text-night-950 opacity-80">
+                  {pendingUserText}
+                </div>
+              </div>
+            )}
+
             {sending && (
               <div className="flex justify-start">
                 <div className="rounded-2xl rounded-bl-md border border-night-700/70 bg-night-800/80 px-4 py-2.5 text-sm text-mist-500">
-                  Thinking with {provider === 'keyless' ? activeKeyless.label : ownModel}…
+                  <TypingIndicator />
+                  <span className="sr-only">
+                    Thinking with {provider === 'keyless' ? activeKeyless.label : ownModel}…
+                  </span>
                 </div>
               </div>
             )}
