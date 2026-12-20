@@ -12,6 +12,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Card } from './ui';
 import WorryBalloon from './WorryBalloon';
+import SoundGarden from './SoundGarden';
+import OneMinuteReset from './OneMinuteReset';
 import { useLanguage } from '../i18n/LanguageContext';
 import {
   IconGround,
@@ -22,7 +24,7 @@ import {
   IconWave,
 } from './icons';
 
-type GameTab = 'ripples' | 'breath' | 'match' | 'grid' | 'worry';
+type GameTab = 'reset' | 'ripples' | 'breath' | 'match' | 'grid' | 'garden' | 'worry';
 
 interface Orb {
   id: number;
@@ -255,6 +257,19 @@ export default function CalmGames({ compact = false }: { compact?: boolean }) {
     playTone(PENTATONIC_HZ[(tapCount + 2) % 8], 0.55, 0.04, true);
   };
 
+  const lastDragRipple = useRef(0);
+  const handlePondPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.buttons !== 1 || e.target !== e.currentTarget || !pondRef.current) return;
+    const now = Date.now();
+    if (now - lastDragRipple.current < 140) return;
+    lastDragRipple.current = now;
+    const rect = pondRef.current.getBoundingClientRect();
+    const xPct = Math.max(5, Math.min(95, ((e.clientX - rect.left) / rect.width) * 100));
+    const yPct = Math.max(5, Math.min(95, ((e.clientY - rect.top) / rect.height) * 100));
+    addRippleAt(xPct, yPct, 'blue');
+    playTone(PENTATONIC_HZ[(tapCount + 4) % 8], 0.5, 0.03, true);
+  };
+
   // --- 2. Interactive Breath Orb (Hold-to-Inhale OR Guided Auto-Pace) ---
   const [breathModeId, setBreathModeId] = useState<(typeof BREATH_MODES)[number]['id']>('calm');
   const [breathAuto, setBreathAuto] = useState(false);
@@ -418,18 +433,29 @@ export default function CalmGames({ compact = false }: { compact?: boolean }) {
         </button>
       </div>
 
+      <button
+        type="button"
+        onClick={() => setTab('reset')}
+        className="mb-4 flex min-h-16 w-full flex-col items-center justify-center rounded-3xl bg-glow-400 px-4 py-3 text-night-950 transition-colors hover:bg-glow-300"
+      >
+        <span className="text-base font-bold">{t('games.calmNow')}</span>
+        <span className="text-xs font-medium opacity-80">{t('games.calmNowHint')}</span>
+      </button>
+
       {/* Mode Tabs */}
       <div
-        className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-5"
+        className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4"
         role="tablist"
         aria-label="Choose a calming game"
       >
         {(
           [
+            { id: 'reset', label: t('reset.tab') },
             { id: 'ripples', label: 'Calm ripples' },
             { id: 'breath', label: 'Breath orb' },
             { id: 'match', label: 'Memory match' },
             { id: 'grid', label: 'Zen grid' },
+            { id: 'garden', label: t('garden.tab') },
             { id: 'worry', label: t('worry.tab') },
           ] as const
         ).map((item) => (
@@ -449,6 +475,9 @@ export default function CalmGames({ compact = false }: { compact?: boolean }) {
           </button>
         ))}
       </div>
+
+      {tab === 'reset' && <OneMinuteReset />}
+      {tab === 'garden' && <SoundGarden />}
 
       {/* GAME 1: Calm Ripples */}
       {tab === 'ripples' && (
@@ -485,6 +514,7 @@ export default function CalmGames({ compact = false }: { compact?: boolean }) {
           <div
             ref={pondRef}
             onClick={handlePondClick}
+            onPointerMove={handlePondPointerMove}
             className="relative h-72 w-full cursor-pointer overflow-hidden rounded-3xl border border-night-700/80 bg-night-950/60 select-none sm:h-80"
           >
             {ripples.map((r) => (

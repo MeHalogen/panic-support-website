@@ -45,6 +45,8 @@ import {
   IconMood,
 } from './icons';
 import ProgressTrendChart from './ProgressTrendChart';
+import Toolbox from './Toolbox';
+import type { ToolId } from '../lib/toolbox';
 import SleepLogCard from './SleepLogCard';
 import { useIslamicComfort } from '../context/IslamicComfortContext';
 import { useLanguage, type StringKey } from '../i18n/LanguageContext';
@@ -221,6 +223,7 @@ export default function Dashboard({
   };
 
   const needCards: {
+    id?: ToolId;
     title: string;
     body: string;
     Icon: ComponentType<{ className?: string }>;
@@ -235,18 +238,21 @@ export default function Dashboard({
       accent: 'calm',
     },
     {
+      id: 'notes' as const,
       title: t('dash.cardNotesTitle'),
       body: t('dash.cardNotesBody'),
       Icon: IconJournal,
       action: () => onTab('journal'),
     },
     {
+      id: 'practice' as const,
       title: t('dash.cardPracticeTitle'),
       body: t('dash.cardPracticeBody'),
       Icon: IconLeaf,
       action: () => onTab('practice'),
     },
     {
+      id: 'chat' as const,
       title: t('dash.cardChatTitle'),
       body: t('dash.cardChatBody'),
       Icon: IconChat,
@@ -266,7 +272,8 @@ export default function Dashboard({
     ...(onMore
       ? [
           {
-            title: t('dash.cardFaithTitle'),
+            id: 'faith' as const,
+      title: t('dash.cardFaithTitle'),
             body: islamicOptedIn
               ? t('dash.cardFaithBodyOn')
               : t('dash.cardFaithBodyOff'),
@@ -274,13 +281,15 @@ export default function Dashboard({
             action: () => onMore('faith'),
           },
           {
-            title: t('dash.cardEpisodesTitle'),
+            id: 'episodes' as const,
+      title: t('dash.cardEpisodesTitle'),
             body: t('dash.cardEpisodesBody'),
             Icon: IconChart,
             action: () => onMore('episodes'),
           },
           {
-            title: t('dash.cardHospitalsTitle'),
+            id: 'hospitals' as const,
+      title: t('dash.cardHospitalsTitle'),
             body: t('dash.cardHospitalsBody'),
             Icon: IconGround,
             action: () => onMore('emergency-map'),
@@ -288,6 +297,7 @@ export default function Dashboard({
         ]
       : []),
     {
+      id: 'learn' as const,
       title: t('dash.cardLearnTitle'),
       body: t('dash.cardLearnBody'),
       Icon: IconBook,
@@ -296,7 +306,8 @@ export default function Dashboard({
     ...(onMore
       ? [
           {
-            title: t('dash.cardSettingsTitle'),
+            id: 'settings' as const,
+      title: t('dash.cardSettingsTitle'),
             body: t('dash.cardSettingsBody'),
             Icon: IconGear,
             action: () => onMore('settings'),
@@ -329,6 +340,15 @@ export default function Dashboard({
             <SectionTitle sub={t('dash.whatNeedSub')}>
               {t('dash.whatNeed')}
             </SectionTitle>
+            <div className="mb-4">
+              <Toolbox
+                tools={needCards.flatMap((c) =>
+                  c.id
+                    ? [{ id: c.id, title: c.title, Icon: c.Icon, action: c.action }]
+                    : [],
+                )}
+              />
+            </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {needCards.map((c) => (
                 <button
