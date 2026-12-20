@@ -320,6 +320,20 @@ function Shell() {
 
   return (
     <div className={`min-h-dvh transition-[padding] ${navExpanded ? 'lg:pl-64' : 'lg:pl-20'}`}>
+      {/* Hidden until focused; moves focus to the main landmark (#184). Handled in
+          script, not as a plain #hash link, so the URL hash (admin route) stays untouched. */}
+      <a
+        href="#main-content"
+        onClick={(e) => {
+          e.preventDefault();
+          const main = document.getElementById('main-content');
+          main?.focus();
+          main?.scrollIntoView?.({ block: 'start' });
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[60] focus:rounded-full focus:border focus:border-glow-400/50 focus:bg-night-900 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-mist-50"
+      >
+        {t('nav.skipToMain')}
+      </a>
       {!onChatScreen && (
         <div className="sticky top-0 z-30 border-b border-night-700/60 bg-night-950/85 backdrop-blur-md lg:hidden">
           <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-4 py-2">
@@ -350,7 +364,9 @@ function Shell() {
       )}
 
       <OfflineNotice />
-      <Suspense fallback={<LoadingFallback />}>{renderTab()}</Suspense>
+      <main id="main-content" tabIndex={-1} className="outline-none">
+        <Suspense fallback={<LoadingFallback />}>{renderTab()}</Suspense>
+      </main>
       <AppFooter />
 
       {/* Emergency Alert Modal - shown when reach out button is clicked */}

@@ -117,4 +117,29 @@ describe("App", () => {
       screen.getByRole("heading", { name: "What do you need?" }),
     ).toBeInTheDocument();
   });
+  it("has a skip link that moves focus to the single main landmark", async () => {
+    setAuthState({
+      user: {
+        uid: "test-user",
+        displayName: "Test User",
+        email: "test@example.com",
+        emailVerified: true,
+        providerData: [{ providerId: "password" }],
+      } as User,
+      loading: false,
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "What do you need?" }, { timeout: 5000 });
+
+    expect(screen.getAllByRole("main")).toHaveLength(1);
+    const skip = screen.getByRole("link", { name: "Skip to main content" });
+    expect(skip).toHaveAttribute("href", "#main-content");
+    // it is the first focusable element on the page
+    const focusable = document.querySelector<HTMLElement>("a[href], button, input, select, textarea, [tabindex]:not([tabindex='-1'])");
+    expect(focusable).toBe(skip);
+
+    fireEvent.click(skip);
+    expect(screen.getByRole("main")).toHaveFocus();
+    expect(window.location.hash).toBe("");
+  });
 });
