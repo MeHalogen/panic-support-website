@@ -29,6 +29,7 @@ import {
 } from '../lib/chatProvider';
 import { buildKeylessChatRequest, buildChatRequest, getReplyLimits } from '../lib/chatRequest';
 import { generateLocalCbtReply } from '../lib/localCbtCoach';
+import { speakInSentences } from '../lib/speech';
 import {
   CHAT_SEND_RULE,
   RateLimitError,
@@ -294,13 +295,17 @@ export default function AIChat({
 
   const speak = (text: string, id: string) => {
     if (!speechSupported) return;
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = 0.95;
-    utterance.onend = () => setSpeakingId((cur) => (cur === id ? null : cur));
-    utterance.onerror = () => setSpeakingId((cur) => (cur === id ? null : cur));
-    setSpeakingId(id);
-    window.speechSynthesis.speak(utterance);
+    // One utterance per sentence, so the first is heard right away. The
+    // browser plays them in order, and cancel() (stop, a new message, or
+    // leaving chat) drops the rest of the queue.
+    const done = () => setSpeakingId((cur) => (cur === id ? null : cur));
+    const queued = speakInSentences(
+      window.speechSynthesis,
+      (sentence) => new SpeechSynthesisUtterance(sentence),
+      text,
+      { onEnd: done, onError: done },
+    );
+    setSpeakingId(queued > 0 ? id : null);
   };
 
   const copyMessage = async (id: string, text: string) => {
@@ -398,6 +403,8 @@ export default function AIChat({
 
     setError('');
     setFailedDraft('');
+    // A new message ends any reply that is still being read aloud.
+    stopSpeaking();
     setSending(true);
     setPendingUserText(opts?.skipUserRecord ? '' : text);
     setInput('');
