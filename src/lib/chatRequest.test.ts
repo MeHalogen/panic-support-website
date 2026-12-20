@@ -2,9 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   buildChatRequest,
   buildKeylessChatRequest,
+  buildChatHistory,
   getReplyLimits,
   DEFAULT_MAX_TOKENS,
+  HISTORY_WINDOW_KEYLESS,
+  HISTORY_WINDOW_OWN_KEY,
+  KEYLESS_MESSAGE_CHAR_CAP,
+  KEYLESS_PAYLOAD_CHAR_BUDGET,
   VOICE_MAX_TOKENS,
+  type ChatApiMessage,
 } from './chatRequest';
 import { KEYLESS_MODELS } from './chatProvider';
 
@@ -73,5 +79,65 @@ describe('voice mode reply limits', () => {
     expect(String(own.init.body)).toContain(`"max_tokens":${VOICE_MAX_TOKENS}`);
     const keyless = buildChatRequest('keyless', KEY, 'x', messages, 'https://x');
     expect(String(keyless.init.body)).toContain(`"max_tokens":${DEFAULT_MAX_TOKENS}`);
+  });
+});
+
+describe('buildChatHistory', () => {
+  const stored = (n: number, content = 'x'): ChatApiMessage[] =>
+    Array.from({ length: n }, (_, i) => ({
+      role: i % 2 === 0 ? ('user' as const) : ('assistant' as const),
+      content: `${content}${i}`,
+    }));
+
+  it('sends only the last keyless window and puts the new message last', () => {
+    const history = buildChatHistory(stored(30), 'new', 'keyless', 100);
+    expect(history).toHaveLength(HISTORY_WINDOW_KEYLESS + 1);
+    expect(history[0].content).toBe(`x${30 - HISTORY_WINDOW_KEYLESS}`);
+    expect(history[history.length - 2].content).toBe('x29');
+    expect(history[history.length - 1]).toEqual({ role: 'user', content: 'new' });
+  });
+
+  it('uses the larger window for the own-key provider and does not trim messages', () => {
+    const long = 'y'.repeat(KEYLESS_MESSAGE_CHAR_CAP + 500);
+    const history = buildChatHistory([...stored(30), { role: 'user', content: long }], 'new', 'own-key', 100);
+    expect(history).toHaveLength(HISTORY_WINDOW_OWN_KEY + 1);
+    expect(history[history.length - 2].content).toBe(long);
+  });
+
+  it('does not change the stored messages it is given', () => {
+    const messages = stored(30);
+    const copy = messages.map((m) => ({ ...m }));
+    buildChatHistory(messages, 'new', 'keyless', 100);
+    expect(messages).toEqual(copy);
+  });
+
+  it('keeps short chats whole', () => {
+    expect(buildChatHistory(stored(2), 'new', 'keyless', 100)).toHaveLength(3);
+    expect(buildChatHistory([], 'new', 'own-key', 100)).toEqual([
+      { role: 'user', content: 'new' },
+    ]);
+  });
+
+  it('trims long earlier messages for keyless models only', () => {
+    const long = 'z'.repeat(KEYLESS_MESSAGE_CHAR_CAP + 10);
+    const keyless = buildChatHistory([{ role: 'user', content: long }], 'new', 'keyless', 100);
+    expect(keyless[0].content).toBe(`${'z'.repeat(KEYLESS_MESSAGE_CHAR_CAP)}…`);
+    const ownKey = buildChatHistory([{ role: 'user', content: long }], 'new', 'own-key', 100);
+    expect(ownKey[0].content).toBe(long);
+  });
+
+  it('drops the oldest keyless messages until the request fits the budget', () => {
+    const block = 'b'.repeat(KEYLESS_MESSAGE_CHAR_CAP);
+    const messages: ChatApiMessage[] = Array.from({ length: 10 }, (_, i) => ({
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `${i}${block}`.slice(0, KEYLESS_MESSAGE_CHAR_CAP),
+    }));
+    const history = buildChatHistory(messages, 'new', 'keyless', 2000);
+    const sent = history.slice(0, -1).reduce((sum, m) => sum + m.content.length, 0);
+    expect(sent).toBeLessThanOrEqual(KEYLESS_PAYLOAD_CHAR_BUDGET - 2000 - 'new'.length);
+    expect(history.length).toBeLessThan(messages.length + 1);
+    // The newest messages are the ones kept.
+    expect(history[history.length - 2].content).toBe(messages[9].content);
+    expect(history[history.length - 1].content).toBe('new');
   });
 });

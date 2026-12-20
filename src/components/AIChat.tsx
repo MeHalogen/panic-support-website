@@ -27,7 +27,13 @@ import {
   type ChatProvider,
   type KeylessModelOption,
 } from '../lib/chatProvider';
-import { buildKeylessChatRequest, buildChatRequest, getReplyLimits } from '../lib/chatRequest';
+import {
+  buildChatHistory,
+  buildKeylessChatRequest,
+  buildChatRequest,
+  getReplyLimits,
+} from '../lib/chatRequest';
+import { useSlowReply } from '../hooks/useSlowReply';
 import { generateLocalCbtReply } from '../lib/localCbtCoach';
 import {
   CHAT_SEND_RULE,
@@ -122,6 +128,54 @@ export function TypingIndicator() {
   );
 }
 
+/**
+ * Shown when a reply is slow. The request keeps running; the buttons stop it
+ * and send the same message again with another model or the offline guide.
+ */
+export function SlowReplyNotice({
+  onRetry,
+  retryLabel,
+  onOffline,
+}: {
+  onRetry?: () => void;
+  retryLabel?: string;
+  onOffline?: () => void;
+}) {
+  return (
+    <div
+      role="status"
+      data-testid="slow-reply-notice"
+      className="rounded-2xl border border-night-700/70 bg-night-900/80 px-3.5 py-2.5 text-xs text-mist-300"
+    >
+      <p className="leading-relaxed">
+        Still thinking… this free model is slow right now. (এখনও ভাবছি… মডেলটি ধীর।)
+      </p>
+      {(onRetry || onOffline) && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="rounded-xl border border-glow-400/40 bg-glow-500/15 px-3 py-1.5 font-semibold text-glow-300"
+            >
+              {retryLabel ?? 'Try another model'}
+            </button>
+          )}
+          {onOffline && (
+            <button
+              type="button"
+              onClick={onOffline}
+              className="rounded-xl border border-night-600 bg-night-900 px-3 py-1.5 font-semibold text-mist-100"
+            >
+              Use Offline CBT Guide now
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface ApiMsg {
   role: 'system' | 'user' | 'assistant';
   content: string;
@@ -186,10 +240,14 @@ export default function AIChat({
 
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const slowReply = useSlowReply(sending);
   // Shown immediately while a reply is pending; the saved message replaces it.
   const [pendingUserText, setPendingUserText] = useState('');
   const [error, setError] = useState('');
   const [failedDraft, setFailedDraft] = useState('');
+  // The message being sent, its request, and a retry waiting for that request to stop.
+  const inflightRef = useRef<{ text: string; controller: AbortController | null } | null>(null);
+  const supersedeRef = useRef<{ text: string; keylessId: string } | null>(null);
   const [showPrompts, setShowPrompts] = useState(false);
   const [showModelInfo, setShowModelInfo] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -359,10 +417,10 @@ export default function AIChat({
   const sendWithOverride = async (
     overrideText?: string,
     overrideKeylessId?: string,
-    opts?: { skipUserRecord?: boolean },
+    opts?: { skipUserRecord?: boolean; supersede?: boolean },
   ) => {
     const text = (overrideText ?? input).trim();
-    if (!uid || !text || sending) return;
+    if (!uid || !text || (sending && !opts?.supersede)) return;
 
     const chosenOption = overrideKeylessId
       ? resolveKeylessModel(overrideKeylessId, liveExtraModels)
@@ -398,11 +456,13 @@ export default function AIChat({
 
     setError('');
     setFailedDraft('');
+    inflightRef.current = { text, controller: null };
     setSending(true);
     setPendingUserText(opts?.skipUserRecord ? '' : text);
     setInput('');
     setShowPrompts(false);
 
+    let superseded = false;
     try {
       const now = Date.now();
       let reply = '';
@@ -410,26 +470,12 @@ export default function AIChat({
       if (provider === 'keyless' && chosenOption.backend === 'local') {
         reply = generateLocalCbtReply(text);
       } else {
-        let history: ApiMsg[] = sortedMessages
-          .slice(provider === 'keyless' ? -10 : -20)
-          .map((m) => ({
-            role: m.role,
-            content:
-              provider === 'keyless' && m.content.length > 1500
-                ? `${m.content.slice(0, 1500)}…`
-                : m.content,
-          }));
-
-        if (provider === 'keyless') {
-          const budget = 14000 - SYSTEM_PROMPT.length - text.length;
-          while (
-            history.length > 0 &&
-            history.reduce((sum, m) => sum + m.content.length, 0) > budget
-          ) {
-            history = history.slice(1);
-          }
-        }
-        history.push({ role: 'user', content: text });
+        const history = buildChatHistory(
+          sortedMessages,
+          text,
+          provider,
+          SYSTEM_PROMPT.length,
+        );
         const { promptSuffix, maxTokens } = getReplyLimits(speakReplies, text);
         const apiMessages: ApiMsg[] = [
           { role: 'system', content: SYSTEM_PROMPT + promptSuffix },
@@ -449,12 +495,17 @@ export default function AIChat({
               );
 
         const controller = new AbortController();
+        if (inflightRef.current) inflightRef.current.controller = controller;
         const timeout = window.setTimeout(() => controller.abort(), 30000);
-        const res = await fetch(request.url, {
-          ...request.init,
-          signal: controller.signal,
-        });
-        window.clearTimeout(timeout);
+        let res: Response;
+        try {
+          res = await fetch(request.url, {
+            ...request.init,
+            signal: controller.signal,
+          });
+        } finally {
+          window.clearTimeout(timeout);
+        }
 
         if (!res.ok) {
           if (provider === 'keyless' && (res.status === 402 || res.status === 429)) {
@@ -507,17 +558,37 @@ export default function AIChat({
       });
       if (speakReplies) speak(reply, assistantRef.id);
     } catch (e) {
-      setInput(text);
-      setFailedDraft(text);
-      setError(
-        e instanceof Error
-          ? e.message
-          : 'Could not reach the AI service right now. You can retry with another model or Offline CBT Guide.',
-      );
+      // A retry from the slow-reply notice stopped this request on purpose.
+      superseded = supersedeRef.current !== null;
+      if (!superseded) {
+        setInput(text);
+        setFailedDraft(text);
+        setError(
+          e instanceof Error
+            ? e.message
+            : 'Could not reach the AI service right now. You can retry with another model or Offline CBT Guide.',
+        );
+      }
     } finally {
+      inflightRef.current = null;
       setSending(false);
       setPendingUserText('');
+      const next = superseded ? supersedeRef.current : null;
+      supersedeRef.current = null;
+      if (next) {
+        void sendWithOverride(next.text, next.keylessId, { supersede: true });
+      }
     }
+  };
+
+  // Stops the slow request and sends the same message again, so the message is
+  // stored once: it is only saved after a reply arrives.
+  const retrySlowReply = (keylessId: string) => {
+    const inflight = inflightRef.current;
+    if (!inflight?.controller) return;
+    chooseKeylessModel(keylessId);
+    supersedeRef.current = { text: inflight.text, keylessId };
+    inflight.controller?.abort();
   };
 
   const nextFallbackModel = useMemo(() => {
@@ -884,6 +955,25 @@ export default function AIChat({
                   <span className="sr-only">
                     Thinking with {provider === 'keyless' ? activeKeyless.label : ownModel}…
                   </span>
+                </div>
+              </div>
+            )}
+
+            {sending && slowReply && (
+              <div className="flex justify-start">
+                <div className="max-w-[85%]">
+                  <SlowReplyNotice
+                    {...(provider === 'keyless'
+                      ? {
+                          onRetry:
+                            nextFallbackModel.backend !== 'local'
+                              ? () => retrySlowReply(nextFallbackModel.id)
+                              : undefined,
+                          retryLabel: `Retry with ${nextFallbackModel.label}`,
+                          onOffline: () => retrySlowReply('local:cbt-coach'),
+                        }
+                      : {})}
+                  />
                 </div>
               </div>
             )}

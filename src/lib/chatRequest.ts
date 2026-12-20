@@ -45,6 +45,54 @@ export function getReplyLimits(
   return { promptSuffix: '', maxTokens: DEFAULT_MAX_TOKENS };
 }
 
+/** Most recent messages sent to a keyless (free) model; older ones stay in the UI only. */
+export const HISTORY_WINDOW_KEYLESS = 10;
+/** Most recent messages sent to the user's own OpenRouter model. */
+export const HISTORY_WINDOW_OWN_KEY = 20;
+/** Longer earlier messages are cut to this many characters for keyless models. */
+export const KEYLESS_MESSAGE_CHAR_CAP = 1500;
+/** Total character budget of a keyless request (system prompt, history and new text). */
+export const KEYLESS_PAYLOAD_CHAR_BUDGET = 14000;
+/** How long a reply may take before the chat shows a "still thinking" notice. */
+export const SLOW_REPLY_MS = 6000;
+
+/**
+ * Builds the history sent with a new message. Only the last
+ * {@link HISTORY_WINDOW_KEYLESS} (keyless) or {@link HISTORY_WINDOW_OWN_KEY}
+ * (own key) stored messages go to the API, so a long chat does not slow a free
+ * model down; the stored chat is never changed. For keyless models, long
+ * messages are trimmed and the oldest ones are dropped until the request fits
+ * the character budget. The new user message is always last.
+ */
+export function buildChatHistory(
+  stored: ReadonlyArray<ChatApiMessage>,
+  text: string,
+  provider: ChatProvider,
+  systemPromptLength: number,
+): ChatApiMessage[] {
+  const keyless = provider === 'keyless';
+  let history = stored
+    .slice(keyless ? -HISTORY_WINDOW_KEYLESS : -HISTORY_WINDOW_OWN_KEY)
+    .map((m) => ({
+      role: m.role,
+      content:
+        keyless && m.content.length > KEYLESS_MESSAGE_CHAR_CAP
+          ? `${m.content.slice(0, KEYLESS_MESSAGE_CHAR_CAP)}…`
+          : m.content,
+    }));
+  if (keyless) {
+    const budget = KEYLESS_PAYLOAD_CHAR_BUDGET - systemPromptLength - text.length;
+    while (
+      history.length > 0 &&
+      history.reduce((sum, m) => sum + m.content.length, 0) > budget
+    ) {
+      history = history.slice(1);
+    }
+  }
+  history.push({ role: 'user', content: text });
+  return history;
+}
+
 export interface ChatRequest {
   url: string;
   init: RequestInit;
