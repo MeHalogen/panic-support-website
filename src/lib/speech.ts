@@ -86,11 +86,15 @@ export function splitSentences(text: string): string[] {
 
 export interface SpeechQueueOptions {
   rate?: number;
-  /** Called once, after the last sentence finished speaking. */
+  /**
+   * Called once, when every sentence has either finished or failed (a failed
+   * sentence does not stop the ones after it), or when the queue is cancelled.
+   */
   onEnd: () => void;
-  /** Called if speaking fails or is cancelled. */
-  onError: () => void;
 }
+
+/** Bumped by each call, so events from a cancelled queue cannot end a newer one. */
+let currentQueue = 0;
 
 /**
  * Cancels anything already speaking, then queues one utterance per sentence.
@@ -100,16 +104,22 @@ export function speakInSentences(
   synth: Pick<SpeechSynthesis, 'cancel' | 'speak'>,
   createUtterance: (text: string) => SpeechSynthesisUtterance,
   text: string,
-  { rate = 0.95, onEnd, onError }: SpeechQueueOptions,
+  { rate = 0.95, onEnd }: SpeechQueueOptions,
 ): number {
+  const queue = ++currentQueue;
   synth.cancel();
   const sentences = splitSentences(text);
-  sentences.forEach((sentence, index) => {
+  let remaining = sentences.length;
+  const settled = () => {
+    remaining -= 1;
+    if (remaining === 0 && queue === currentQueue) onEnd();
+  };
+  for (const sentence of sentences) {
     const utterance = createUtterance(sentence);
     utterance.rate = rate;
-    if (index === sentences.length - 1) utterance.onend = onEnd;
-    utterance.onerror = onError;
+    utterance.onend = settled;
+    utterance.onerror = settled;
     synth.speak(utterance);
-  });
+  }
   return sentences.length;
 }

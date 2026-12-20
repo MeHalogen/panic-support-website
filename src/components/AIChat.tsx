@@ -303,7 +303,7 @@ export default function AIChat({
       window.speechSynthesis,
       (sentence) => new SpeechSynthesisUtterance(sentence),
       text,
-      { onEnd: done, onError: done },
+      { onEnd: done },
     );
     setSpeakingId(queued > 0 ? id : null);
   };

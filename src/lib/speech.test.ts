@@ -109,7 +109,6 @@ describe('speakInSentences', () => {
     const synth = fakeSynth();
     const count = speakInSentences(synth, makeUtterance, 'One. Two! Three?', {
       onEnd: vi.fn(),
-      onError: vi.fn(),
     });
     expect(count).toBe(3);
     expect(synth.calls).toEqual(['cancel', 'speak', 'speak', 'speak']);
@@ -117,10 +116,10 @@ describe('speakInSentences', () => {
     expect(synth.spoken.every((u) => u.rate === 0.95)).toBe(true);
   });
 
-  it('calls onEnd only after the last sentence', () => {
+  it('calls onEnd only after every sentence has finished', () => {
     const synth = fakeSynth();
     const onEnd = vi.fn();
-    speakInSentences(synth, makeUtterance, 'One. Two. Three.', { onEnd, onError: vi.fn() });
+    speakInSentences(synth, makeUtterance, 'One. Two. Three.', { onEnd });
     synth.spoken[0].onend?.(new Event('end') as SpeechSynthesisEvent);
     synth.spoken[1].onend?.(new Event('end') as SpeechSynthesisEvent);
     expect(onEnd).not.toHaveBeenCalled();
@@ -128,23 +127,49 @@ describe('speakInSentences', () => {
     expect(onEnd).toHaveBeenCalledTimes(1);
   });
 
-  it('reports an error from any sentence', () => {
+  it('keeps going when a middle sentence fails, and ends once all have settled', () => {
     const synth = fakeSynth();
-    const onError = vi.fn();
-    speakInSentences(synth, makeUtterance, 'One. Two.', { onEnd: vi.fn(), onError });
-    synth.spoken[0].onerror?.(new Event('error') as SpeechSynthesisErrorEvent);
-    expect(onError).toHaveBeenCalledTimes(1);
+    const onEnd = vi.fn();
+    speakInSentences(synth, makeUtterance, 'One. Two. Three.', { onEnd });
+    synth.spoken[0].onend?.(new Event('end') as SpeechSynthesisEvent);
+    synth.spoken[1].onerror?.(new Event('error') as SpeechSynthesisErrorEvent);
+    expect(onEnd).not.toHaveBeenCalled();
+    synth.spoken[2].onend?.(new Event('end') as SpeechSynthesisEvent);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends when the last sentence fails after the others finished', () => {
+    const synth = fakeSynth();
+    const onEnd = vi.fn();
+    speakInSentences(synth, makeUtterance, 'One. Two.', { onEnd });
+    synth.spoken[0].onend?.(new Event('end') as SpeechSynthesisEvent);
+    synth.spoken[1].onerror?.(new Event('error') as SpeechSynthesisErrorEvent);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores late events from a queue that a newer one replaced', () => {
+    const synth = fakeSynth();
+    const first = vi.fn();
+    const second = vi.fn();
+    speakInSentences(synth, makeUtterance, 'One. Two.', { onEnd: first });
+    const old = [...synth.spoken];
+    speakInSentences(synth, makeUtterance, 'Three.', { onEnd: second });
+    old.forEach((u) => u.onerror?.(new Event('error') as SpeechSynthesisErrorEvent));
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+    synth.spoken[2].onend?.(new Event('end') as SpeechSynthesisEvent);
+    expect(second).toHaveBeenCalledTimes(1);
   });
 
   it('uses the given rate', () => {
     const synth = fakeSynth();
-    speakInSentences(synth, makeUtterance, 'One.', { rate: 1.2, onEnd: vi.fn(), onError: vi.fn() });
+    speakInSentences(synth, makeUtterance, 'One.', { rate: 1.2, onEnd: vi.fn() });
     expect(synth.spoken[0].rate).toBe(1.2);
   });
 
   it('still cancels earlier speech but queues nothing for empty text', () => {
     const synth = fakeSynth();
-    expect(speakInSentences(synth, makeUtterance, ' ', { onEnd: vi.fn(), onError: vi.fn() })).toBe(0);
+    expect(speakInSentences(synth, makeUtterance, ' ', { onEnd: vi.fn() })).toBe(0);
     expect(synth.calls).toEqual(['cancel']);
   });
 });

@@ -88,8 +88,20 @@ describe('AIChat voice replies', () => {
     await send('hello');
     expect(screen.getByRole('button', { name: /Stop audio/ })).toBeInTheDocument();
     act(() => spoken[0].onend?.());
+    act(() => spoken[1].onend?.());
     expect(screen.getByRole('button', { name: /Stop audio/ })).toBeInTheDocument();
-    act(() => spoken[spoken.length - 1].onend?.());
+    act(() => spoken[2].onend?.());
+    expect(screen.queryByRole('button', { name: /Stop audio/ })).toBeNull();
+  });
+
+  it('keeps the stop button while later sentences are still speaking after one fails', async () => {
+    render(<AIChat onSettings={() => undefined} />);
+    fireEvent.click(screen.getByRole('button', { name: /Voice replies off/ }));
+    await send('hello');
+    act(() => spoken[0].onend?.());
+    act(() => spoken[1].onerror?.());
+    expect(screen.getByRole('button', { name: /Stop audio/ })).toBeInTheDocument();
+    act(() => spoken[2].onend?.());
     expect(screen.queryByRole('button', { name: /Stop audio/ })).toBeNull();
   });
 
