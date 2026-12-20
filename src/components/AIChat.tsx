@@ -240,7 +240,9 @@ export default function AIChat({
 
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
-  const slowReply = useSlowReply(sending);
+  // Counts requests, so a retry that replaces a slow one starts a new slow timer.
+  const [attempt, setAttempt] = useState(0);
+  const slowReply = useSlowReply(sending, undefined, attempt);
   // Shown immediately while a reply is pending; the saved message replaces it.
   const [pendingUserText, setPendingUserText] = useState('');
   const [error, setError] = useState('');
@@ -421,6 +423,14 @@ export default function AIChat({
   ) => {
     const text = (overrideText ?? input).trim();
     if (!uid || !text || (sending && !opts?.supersede)) return;
+    // A retry from the slow-reply notice has already stopped the earlier request, so
+    // if it cannot be sent the message goes back to the box instead of vanishing.
+    const restoreDraft = () => {
+      if (opts?.supersede) {
+        setInput(text);
+        setFailedDraft(text);
+      }
+    };
 
     const chosenOption = overrideKeylessId
       ? resolveKeylessModel(overrideKeylessId, liveExtraModels)
@@ -429,10 +439,12 @@ export default function AIChat({
 
     if (provider === 'own-key' && !key) {
       setError('Add your OpenRouter API key in Settings first, or switch to Keyless AI.');
+      restoreDraft();
       return;
     }
     if (provider === 'keyless' && chosenOption.backend !== 'local' && text.length > 8000) {
       setError('That message is too long for free Keyless AI. Shorten it, use Offline CBT Guide, or switch to your own API key.');
+      restoreDraft();
       return;
     }
     // Anti-spam cooldown for cloud sends (3s gap, 10/min). The
@@ -448,6 +460,7 @@ export default function AIChat({
           setError(
             `${e.message} The Offline CBT Guide below replies instantly with no limit.`,
           );
+          restoreDraft();
           return;
         }
         throw e;
@@ -457,6 +470,7 @@ export default function AIChat({
     setError('');
     setFailedDraft('');
     inflightRef.current = { text, controller: null };
+    setAttempt((n) => n + 1);
     setSending(true);
     setPendingUserText(opts?.skipUserRecord ? '' : text);
     setInput('');

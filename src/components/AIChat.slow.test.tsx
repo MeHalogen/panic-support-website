@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AIChat from './AIChat';
 import { addItem } from '../lib/db';
 import { SLOW_REPLY_MS } from '../lib/chatRequest';
+import { RateLimitError, checkRateLimit } from '../lib/rateLimit';
 
 vi.mock('../context/AuthContext', () => ({
   useAuth: () => ({ user: { uid: 'u1' } }),
@@ -22,6 +23,11 @@ vi.mock('../lib/db', () => ({
 vi.mock('../lib/chatProvider', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/chatProvider')>();
   return { ...actual, fetchLiveKeylessModels: vi.fn().mockResolvedValue([]) };
+});
+
+vi.mock('../lib/rateLimit', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/rateLimit')>();
+  return { ...actual, checkRateLimit: vi.fn(actual.checkRateLimit) };
 });
 
 /** A request that never answers but rejects like fetch when it is aborted. */
@@ -116,6 +122,50 @@ describe('AIChat slow replies', () => {
     render(<AIChat onSettings={() => undefined} />);
     await sendHello();
     expect(screen.getByRole('alert')).toHaveTextContent('temporarily unavailable');
+    expect(addItem).not.toHaveBeenCalled();
+  });
+
+  it('hides the notice while a retry is running and shows it again if that is slow too', async () => {
+    const fetchMock = vi.fn().mockImplementation(hangingFetch);
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AIChat onSettings={() => undefined} />);
+    await sendHello();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SLOW_REPLY_MS);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Retry with / }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId('slow-reply-notice')).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SLOW_REPLY_MS);
+    });
+    expect(screen.getByTestId('slow-reply-notice')).toBeInTheDocument();
+  });
+
+  it('puts the message back when a retry is refused by the rate limit', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(hangingFetch));
+
+    render(<AIChat onSettings={() => undefined} />);
+    await sendHello();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SLOW_REPLY_MS);
+    });
+    vi.mocked(checkRateLimit).mockImplementationOnce(() => {
+      throw new RateLimitError(2);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Retry with / }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Slow down a little');
+    expect(screen.getByRole('textbox')).toHaveValue('hello there');
+    expect(screen.queryByTestId('slow-reply-notice')).toBeNull();
     expect(addItem).not.toHaveBeenCalled();
   });
 });

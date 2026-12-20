@@ -53,4 +53,19 @@ describe('useSlowReply', () => {
     act(() => vi.advanceTimersByTime(500));
     expect(result.current).toBe(true);
   });
+
+  it('starts over when a retry replaces a slow request without active ever turning false', () => {
+    const { result, rerender } = renderHook(
+      ({ attempt }) => useSlowReply(true, SLOW_REPLY_MS, attempt),
+      { initialProps: { attempt: 1 } },
+    );
+    act(() => vi.advanceTimersByTime(SLOW_REPLY_MS));
+    expect(result.current).toBe(true);
+    rerender({ attempt: 2 });
+    expect(result.current).toBe(false);
+    act(() => vi.advanceTimersByTime(SLOW_REPLY_MS - 1));
+    expect(result.current).toBe(false);
+    act(() => vi.advanceTimersByTime(1));
+    expect(result.current).toBe(true);
+  });
 });
