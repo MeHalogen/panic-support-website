@@ -117,4 +117,27 @@ describe("App", () => {
       screen.getByRole("heading", { name: "What do you need?" }),
     ).toBeInTheDocument();
   });
+  it("puts the screen name in the tab title as you move around", async () => {
+    document.title = "Panic Support — My Recovery Space";
+    setAuthState({
+      user: {
+        uid: "test-user",
+        displayName: "Test User",
+        email: "test@example.com",
+        emailVerified: true,
+        providerData: [{ providerId: "password" }],
+      } as User,
+      loading: false,
+    });
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "What do you need?" }, { timeout: 5000 });
+    expect(document.title).toBe("Panic Support — My Recovery Space");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Chat" })[0]);
+    expect(document.title).toBe("Chat · Panic Support");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Home" })[0]);
+    expect(document.title).toBe("Panic Support — My Recovery Space");
+  });
 });

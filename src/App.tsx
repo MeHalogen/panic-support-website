@@ -20,6 +20,8 @@ import { useCheckInReminder } from './hooks/useCheckInReminder';
 import OfflineNotice from './components/OfflineNotice';
 import AppFooter from './components/AppFooter';
 import PinLockScreen from './components/PinLockScreen';
+import { useDocumentTitle } from './hooks/useDocumentTitle';
+import { screenTitleKey } from './lib/screenTitle';
 import {
   PIN_LOCK_EVENT,
   clearPin,
@@ -134,6 +136,16 @@ function Shell() {
       window.removeEventListener('open-emergency-alert', handleEmergencyAlert);
     };
   }, []);
+
+  const titleKey = screenTitleKey({
+    about: aboutRoute,
+    panic: panicOpen || guestPanicOpen,
+    tab,
+    moreView,
+  });
+  // only signed-in app screens are titled; sign-in, admin and loading keep the base title
+  const signedInScreen = !loading && !adminRoute && !!user && !needsEmailVerification(user) && !pinLocked;
+  useDocumentTitle(aboutRoute || signedInScreen || guestPanicOpen ? (titleKey ? t(titleKey) : null) : null);
 
   if (loading) {
     return <LoadingFallback />;
