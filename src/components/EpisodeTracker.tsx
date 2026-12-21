@@ -8,6 +8,7 @@
 import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useCollection } from '../hooks/useCollection';
+import { useLanguage } from '../i18n/LanguageContext';
 import { addItem, deleteItem, updateItem } from '../lib/db';
 import type { Episode, EpisodeClassification, WithId } from '../types';
 import {
@@ -38,6 +39,7 @@ const CLASSIFICATIONS: { id: EpisodeClassification; label: string; hint: string 
 
 export default function EpisodeTracker() {
   const { user } = useAuth();
+  const { t } = useLanguage();
   const uid = user?.uid ?? null;
   const { items, loading, error: loadError } = useCollection<Episode>(uid, 'episodes');
 
@@ -379,8 +381,15 @@ export default function EpisodeTracker() {
         <Card>
           <EmptyState
             icon={<IconChart className="w-5 h-5" />}
-            title="No episodes logged yet"
-            body="Use Log an episode on the left when you feel ready. Each record helps you notice patterns over time."
+            title={t('empty.episodesTitle')}
+            body={t('empty.episodesBody')}
+            action={
+              showForm ? undefined : (
+                <PrimaryButton onClick={() => setShowForm(true)} className="min-h-11">
+                  {t('empty.episodesCta')}
+                </PrimaryButton>
+              )
+            }
           />
         </Card>
       ) : visible.length === 0 ? (

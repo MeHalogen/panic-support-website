@@ -331,7 +331,32 @@ function Shell() {
   const onChatScreen = tab === 'chat' && !moreView;
 
   return (
-    <div className={`min-h-dvh transition-[padding] ${navExpanded ? 'lg:pl-64' : 'lg:pl-20'}`}>
+    <div
+      className={`transition-[padding] ${navExpanded ? 'lg:pl-64' : 'lg:pl-20'} ${
+        onChatScreen
+          ? // Chat is a viewport-height app shell: the transcript and the
+            // side rail scroll inside it, so the page itself must not scroll
+            // (a 100dvh chat plus an in-flow footer left a blank scroll
+            // block and clipped the rail). Bottom padding reserves room for
+            // the fixed mobile tab bar; desktop uses a sidebar instead.
+            'flex h-dvh flex-col overflow-hidden pb-[calc(5.6rem+env(safe-area-inset-bottom))] lg:pb-0'
+          : 'min-h-dvh'
+      }`}
+    >
+      {/* Hidden until focused; moves focus to the main landmark (#184). Handled in
+          script, not as a plain #hash link, so the URL hash (admin route) stays untouched. */}
+      <a
+        href="#main-content"
+        onClick={(e) => {
+          e.preventDefault();
+          const main = document.getElementById('main-content');
+          main?.focus();
+          main?.scrollIntoView?.({ block: 'start' });
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[60] focus:rounded-full focus:border focus:border-glow-400/50 focus:bg-night-900 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-mist-50"
+      >
+        {t('nav.skipToMain')}
+      </a>
       {!onChatScreen && (
         <div className="sticky top-0 z-30 border-b border-night-700/60 bg-night-950/85 backdrop-blur-md lg:hidden">
           <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-4 py-2">
@@ -362,8 +387,16 @@ function Shell() {
       )}
 
       <OfflineNotice />
-      <Suspense fallback={<LoadingFallback />}>{renderTab()}</Suspense>
-      <AppFooter />
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className={`outline-none ${onChatScreen ? 'min-h-0 flex-1' : ''}`}
+      >
+        <Suspense fallback={<LoadingFallback />}>{renderTab()}</Suspense>
+      </main>
+      {/* No footer on the chat shell: it would sit below the fold and force
+          page scroll. Footer links stay on every other screen. */}
+      {!onChatScreen && <AppFooter />}
 
       {/* Emergency Alert Modal - shown when reach out button is clicked */}
       {showEmergencyAlert && (

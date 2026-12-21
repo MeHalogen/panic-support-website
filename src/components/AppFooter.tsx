@@ -32,14 +32,6 @@ export default function AppFooter({ className = '' }: { className?: string }) {
         >
           Portfolio
         </a>
-        <a
-          href="https://anotherpanicattack.web.app"
-          target="_blank"
-          rel="noreferrer"
-          className={linkClass}
-        >
-          Live app
-        </a>
       </nav>
       <p className="text-mist-500 mt-4 text-sm">
         Built with ❤️ by{' '}

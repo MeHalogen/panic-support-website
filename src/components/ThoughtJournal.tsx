@@ -4,9 +4,10 @@
  *    anxiety, or depression makes typing hard).
  * 2. Full CBT Thought Record: guided 7-step cognitive restructuring with prompt helpers.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useCollection } from '../hooks/useCollection';
+import { useLanguage } from '../i18n/LanguageContext';
 import { addItem, deleteItem, updateItem } from '../lib/db';
 import type { ThoughtRecord, WithId } from '../types';
 import {
@@ -131,6 +132,7 @@ function toggleList(list: string[], item: string): string[] {
 
 export default function ThoughtJournal() {
   const { user } = useAuth();
+  const { t } = useLanguage();
   const uid = user?.uid ?? null;
   const { items, loading, error: loadError } = useCollection<ThoughtRecord>(
     uid,
@@ -166,6 +168,7 @@ export default function ThoughtJournal() {
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(true);
+  const composerRef = useRef<HTMLElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState('');
@@ -307,7 +310,7 @@ export default function ThoughtJournal() {
 
       <div className="grid gap-6 lg:grid-cols-[1.05fr_0.95fr] lg:items-start">
         {/* Left column: Quick Check-in / Full CBT Composer */}
-        <section>
+        <section ref={composerRef}>
           {!showForm ? (
             <PrimaryButton onClick={() => setShowForm(true)} className="mb-4">
               New note / check-in
@@ -627,8 +630,19 @@ export default function ThoughtJournal() {
             <Card>
               <EmptyState
                 icon={<IconJournal className="h-5 w-5" />}
-                title="No notes yet"
-                body="Tap a few checkboxes on the left to record how you feel, think, and act right now."
+                title={t('empty.notesTitle')}
+                body={t('empty.notesBody')}
+                action={
+                  <PrimaryButton
+                    onClick={() => {
+                      setShowForm(true);
+                      composerRef.current?.querySelector<HTMLElement>('input, textarea, button')?.focus();
+                    }}
+                    className="min-h-11"
+                  >
+                    {t('empty.notesCta')}
+                  </PrimaryButton>
+                }
               />
             </Card>
           ) : visible.length === 0 ? (

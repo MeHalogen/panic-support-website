@@ -1,7 +1,10 @@
 /**
  * AI Chat — a CBT-oriented reflection companion supporting:
- * (a) Keyless AI via multiple free CORS models (LLM7 & Pollinations) plus
- *     an instant on-device Offline CBT Guide fallback, or
+ * (a) Keyless AI via multiple free CORS models (LLM7 & Pollinations) with
+ *     auto-route: the selected model is tried first, failures (rate limit,
+ *     timeout, empty reply) automatically fall through to the next keyless
+ *     models, and the instant on-device Offline CBT Guide answers if every
+ *     cloud model fails — no manual retry, no duplicate user message, or
  * (b) the user's own OpenRouter API key.
  *
  * Strict provider separation: user's OpenRouter key is never sent to
@@ -34,6 +37,11 @@ import {
   getReplyLimits,
 } from '../lib/chatRequest';
 import { useSlowReply } from '../hooks/useSlowReply';
+import {
+  KEYLESS_ATTEMPT_TIMEOUT_MS,
+  buildKeylessFallbackChain,
+  runKeylessAutoRoute,
+} from '../lib/keylessAutoRoute';
 import { generateLocalCbtReply } from '../lib/localCbtCoach';
 import { speakInSentences } from '../lib/speech';
 import {
@@ -43,7 +51,7 @@ import {
 } from '../lib/rateLimit';
 import { useLanguage } from '../i18n/LanguageContext';
 import type { ChatMessage } from '../types';
-import { Card, EmptyState, PageHeader, SafetyNote, Screen, SkeletonCard, confirmDialog } from './ui';
+import { Card, EmptyState, SafetyNote, Screen, SkeletonCard, confirmDialog } from './ui';
 import {
   IconChat,
   IconCheck,
@@ -248,11 +256,17 @@ export default function AIChat({
   const [pendingUserText, setPendingUserText] = useState('');
   const [error, setError] = useState('');
   const [failedDraft, setFailedDraft] = useState('');
+  // Calm auto-route status ("X was busy, trying Y…"), shown instead of an
+  // error banner when a keyless model fails and the next one is tried.
+  const [routeNotice, setRouteNotice] = useState('');
+  // Keyless model whose attempt is currently running (for the slow notice).
+  const [attemptModelId, setAttemptModelId] = useState<string | null>(null);
   // The message being sent, its request, and a retry waiting for that request to stop.
   const inflightRef = useRef<{ text: string; controller: AbortController | null } | null>(null);
   const supersedeRef = useRef<{ text: string; keylessId: string } | null>(null);
   const [showPrompts, setShowPrompts] = useState(false);
   const [showModelInfo, setShowModelInfo] = useState(false);
+  const [showRail, setShowRail] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [listening, setListening] = useState(false);
@@ -311,22 +325,29 @@ export default function AIChat({
     setChatProvider(next);
     setError('');
     setFailedDraft('');
+    setRouteNotice('');
   };
 
   const chooseKeylessModel = (id: string) => {
     setKeylessModelState(id);
     setKeylessModelId(id);
     setError('');
+    setRouteNotice('');
   };
 
   const sortedMessages = useMemo(
     () =>
-      [...messages].sort(
-        (a, b) =>
-          (a.timestamp ?? a.createdAt) - (b.timestamp ?? b.createdAt) ||
-          a.createdAt - b.createdAt ||
-          a.id.localeCompare(b.id),
-      ),
+      // Drop blank saved turns (e.g. a reasoning model that returned empty
+      // content): they render as an empty bubble and would be sent back to
+      // the API as empty history turns.
+      messages
+        .filter((m) => typeof m.content === 'string' && m.content.trim().length > 0)
+        .sort(
+          (a, b) =>
+            (a.timestamp ?? a.createdAt) - (b.timestamp ?? b.createdAt) ||
+            a.createdAt - b.createdAt ||
+            a.id.localeCompare(b.id),
+        ),
     [messages],
   );
 
@@ -474,6 +495,8 @@ export default function AIChat({
 
     setError('');
     setFailedDraft('');
+    setRouteNotice('');
+    setAttemptModelId(null);
     inflightRef.current = { text, controller: null };
     setAttempt((n) => n + 1);
     // A new message ends any reply that is still being read aloud.
@@ -497,72 +520,128 @@ export default function AIChat({
           provider,
           SYSTEM_PROMPT.length,
         );
+        // Same prompt suffix and token cap for every attempt, so the
+        // voice-mode shortening and crisis full-guidance rules hold no
+        // matter which model ends up answering.
         const { promptSuffix, maxTokens } = getReplyLimits(speakReplies, text);
         const apiMessages: ApiMsg[] = [
           { role: 'system', content: SYSTEM_PROMPT + promptSuffix },
           ...history,
         ];
 
-        const request =
-          provider === 'keyless'
-            ? buildKeylessChatRequest(chosenOption, apiMessages, maxTokens)
-            : buildChatRequest(
-                'own-key',
-                key,
-                getStoredModel(),
-                apiMessages,
-                window.location.origin,
-                maxTokens,
+        // One model request. A timeout is converted to a plain Error so
+        // auto-route moves to the next model; an abort from the
+        // slow-reply notice stays an AbortError, which stops the send.
+        const attemptRequest = async (
+          request: { url: string; init: RequestInit },
+          timeoutMs: number,
+        ): Promise<Response> => {
+          const controller = new AbortController();
+          if (inflightRef.current) inflightRef.current.controller = controller;
+          let timedOut = false;
+          const timeout = window.setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, timeoutMs);
+          try {
+            return await fetch(request.url, {
+              ...request.init,
+              signal: controller.signal,
+            });
+          } catch (e) {
+            if (timedOut) {
+              const timeoutError = new Error(
+                'The model took too long to reply.',
+              ) as Error & { cause?: unknown };
+              timeoutError.cause = e;
+              throw timeoutError;
+            }
+            throw e;
+          } finally {
+            window.clearTimeout(timeout);
+          }
+        };
+
+        const readReply = async (res: Response): Promise<string> => {
+          const data = await res.json().catch(() => null);
+          const rawReply = data?.choices?.[0]?.message?.content;
+          return typeof rawReply === 'string'
+            ? rawReply.trim().slice(0, 12000)
+            : '';
+        };
+
+        if (provider === 'keyless') {
+          // Auto-route: selected model first, then the other keyless
+          // models, then the Offline CBT Guide. The user's message is
+          // saved once, after whichever reply arrives (below), so
+          // switching models never duplicates it. The anti-spam cooldown
+          // was already checked once for this send, not per attempt.
+          const result = await runKeylessAutoRoute({
+            chain: buildKeylessFallbackChain(chosenOption, allKeylessModels),
+            offlineModel: resolveKeylessModel('local:cbt-coach'),
+            attempt: async (model) => {
+              setAttemptModelId(model.id);
+              const res = await attemptRequest(
+                buildKeylessChatRequest(model, apiMessages, maxTokens),
+                KEYLESS_ATTEMPT_TIMEOUT_MS,
               );
-
-        const controller = new AbortController();
-        if (inflightRef.current) inflightRef.current.controller = controller;
-        const timeout = window.setTimeout(() => controller.abort(), 30000);
-        let res: Response;
-        try {
-          res = await fetch(request.url, {
-            ...request.init,
-            signal: controller.signal,
+              if (!res.ok) {
+                throw new Error(
+                  `${model.label} is temporarily unavailable (${res.status}).`,
+                );
+              }
+              // Empty text counts as a failure inside runKeylessAutoRoute,
+              // so "could not generate" replies route to the next model.
+              return readReply(res);
+            },
+            offlineReply: () => generateLocalCbtReply(text),
+            onSwitch: (from, to) =>
+              setRouteNotice(
+                t('chat.autoRouteSwitching', { from: from.label, to: to.label }),
+              ),
           });
-        } finally {
-          window.clearTimeout(timeout);
-        }
-
-        if (!res.ok) {
-          if (provider === 'keyless' && (res.status === 402 || res.status === 429)) {
-            const retryAfter = res.headers.get('Retry-After');
-            const wait = retryAfter ? ` Try again in ~${retryAfter}s,` : '';
-            throw new Error(
-              `${chosenOption.label} hit its free rate limit right now.${wait} Switch to another keyless model or use Offline CBT Guide below.`,
+          reply = result.reply;
+          if (result.usedOffline) {
+            setRouteNotice(t('chat.autoRouteOffline'));
+          } else if (result.switched) {
+            setRouteNotice(
+              t('chat.autoRouteSwitched', {
+                from: chosenOption.label,
+                to: result.model.label,
+              }),
             );
           }
-          if (provider === 'keyless' && res.status === 413) {
-            throw new Error(
-              'This conversation is too long for this free model. Clear chat, use Offline CBT Guide, or switch models.',
-            );
-          }
-          if (provider === 'own-key' && (res.status === 401 || res.status === 403)) {
-            throw new Error(
-              'OpenRouter rejected your API key. Please check it in Settings.',
-            );
-          }
-          if (provider === 'own-key' && res.status === 429) {
-            throw new Error(
-              'Rate limit reached on OpenRouter. Wait a moment or switch to Keyless AI.',
-            );
-          }
-          throw new Error(
-            provider === 'keyless'
-              ? `${chosenOption.label} is temporarily unavailable (${res.status}). Try another keyless model or Offline CBT Guide.`
-              : `OpenRouter returned an error (${res.status}).`,
+        } else {
+          const res = await attemptRequest(
+            buildChatRequest(
+              'own-key',
+              key,
+              getStoredModel(),
+              apiMessages,
+              window.location.origin,
+              maxTokens,
+            ),
+            30000,
           );
-        }
 
-        const data = await res.json().catch(() => null);
-        const rawReply = data?.choices?.[0]?.message?.content;
-        reply =
-          (typeof rawReply === 'string' ? rawReply.trim().slice(0, 12000) : '') ||
-          'I could not generate a reply just now. Please try again.';
+          if (!res.ok) {
+            if (res.status === 401 || res.status === 403) {
+              throw new Error(
+                'OpenRouter rejected your API key. Please check it in Settings.',
+              );
+            }
+            if (res.status === 429) {
+              throw new Error(
+                'Rate limit reached on OpenRouter. Wait a moment or switch to Keyless AI.',
+              );
+            }
+            throw new Error(`OpenRouter returned an error (${res.status}).`);
+          }
+
+          reply =
+            (await readReply(res)) ||
+            'I could not generate a reply just now. Please try again.';
+        }
       }
 
       if (!opts?.skipUserRecord) {
@@ -587,7 +666,7 @@ export default function AIChat({
         setError(
           e instanceof Error
             ? e.message
-            : 'Could not reach the AI service right now. You can retry with another model or Offline CBT Guide.',
+            : 'Could not reach the AI service right now. Please try again.',
         );
       }
     } finally {
@@ -612,18 +691,24 @@ export default function AIChat({
     inflight.controller?.abort();
   };
 
+  // Next model after the one currently being tried, following the same
+  // auto-route chain; the offline guide when the chain is exhausted. This
+  // only labels the slow-reply escape hatch — failures route on their own.
   const nextFallbackModel = useMemo(() => {
-    const others = allKeylessModels.filter(
-      (m) => m.id !== activeKeyless.id && m.backend !== 'local',
+    const chain = buildKeylessFallbackChain(activeKeyless, allKeylessModels);
+    const currentIndex = chain.findIndex((m) => m.id === attemptModelId);
+    return (
+      chain[(currentIndex < 0 ? 0 : currentIndex) + 1] ??
+      KEYLESS_MODELS[KEYLESS_MODELS.length - 1]
     );
-    return others[0] ?? KEYLESS_MODELS[KEYLESS_MODELS.length - 1];
-  }, [allKeylessModels, activeKeyless.id]);
+  }, [allKeylessModels, activeKeyless, attemptModelId]);
 
   const clearChat = async () => {
     if (!uid || !(await confirmDialog('Delete the whole chat history?'))) return;
     stopSpeaking();
     recognitionRef.current?.abort();
     setError('');
+    setRouteNotice('');
     try {
       await clearUserCollection(uid, 'chatMessages');
     } catch {
@@ -639,16 +724,20 @@ export default function AIChat({
     composerRef.current?.focus();
   };
 
+  // h-full of the chat app shell in App.tsx (which reserves tab-bar room on
+  // mobile), so banners above main shrink the chat instead of pushing its
+  // bottom — and the side rail — below the fold.
   return (
-    <Screen className="flex h-[calc(100dvh-5.6rem-env(safe-area-inset-bottom))] flex-col !pt-4 !pb-2 lg:h-dvh lg:!pt-6 lg:!pb-5">
+    <Screen className="flex h-full min-h-0 flex-col !max-w-[1680px] !pt-3 !pb-2 lg:!px-5 lg:!pt-3 lg:!pb-3">
       {/* Compact Header */}
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <PageHeader
-            kicker="Companion"
-            title="Reflection chat"
-            className="!mb-0"
-          />
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-baseline gap-2.5">
+          <span className="hidden text-[11px] font-medium uppercase tracking-[0.2em] text-glow-400 sm:inline">
+            Companion
+          </span>
+          <h1 className="font-display text-xl leading-tight font-medium text-mist-50 sm:text-2xl">
+            Reflection chat
+          </h1>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {onPanic && (
@@ -671,11 +760,19 @@ export default function AIChat({
               Reach someone
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setShowRail((v) => !v)}
+            aria-pressed={showRail}
+            className="hidden min-h-9 items-center rounded-full border border-white/10 px-3 text-xs font-medium text-mist-500 hover:text-mist-100 lg:inline-flex"
+          >
+            {showRail ? 'Hide support panel' : 'Show support panel'}
+          </button>
           {messages.length > 0 && (
             <button
               type="button"
               onClick={clearChat}
-              className="inline-flex min-h-11 items-center rounded-full border border-white/10 px-3 text-xs font-medium text-mist-500 hover:text-mist-100"
+              className="inline-flex min-h-9 items-center rounded-full border border-white/10 px-3 text-xs font-medium text-mist-500 hover:text-mist-100"
             >
               Clear
             </button>
@@ -684,18 +781,20 @@ export default function AIChat({
       </div>
 
       {/* Main Responsive Chat Workspace */}
-      <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_18.5rem]">
+      <div
+        className={`grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-3 ${
+          showRail ? 'lg:grid-cols-[minmax(0,1fr)_16rem]' : 'lg:grid-cols-[minmax(0,1fr)]'
+        }`}
+      >
         {/* Chat Column */}
-        <div className="flex min-h-0 flex-col rounded-3xl border border-night-700/80 bg-night-900/45 shadow-[0_10px_40px_rgba(0,0,0,0.12)]">
+        <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-3xl border border-night-700/80 bg-night-900/45 shadow-[0_10px_40px_rgba(0,0,0,0.12)]">
           {/* Compact Provider & Model Toolbar */}
-          <div className="border-b border-night-700/70 px-3 py-2.5 sm:px-4">
-            <p className="mb-2 text-xs leading-relaxed text-mist-500">
+          <div className="border-b border-night-700/70 px-3 py-2 sm:px-4">
+            <p className="mb-1.5 text-[11px] leading-snug text-mist-500">
               {provider === 'keyless'
                 ? 'Keyless AI: free, no key needed — can be slow or rate-limited at busy times.'
-                : 'My API key: uses your saved OpenRouter key from Settings.'}
-            </p>
-            <p className="mb-2 text-[11px] leading-relaxed text-mist-500">
-              {t('chat.privacyNote')}
+                : 'My API key: uses your saved OpenRouter key from Settings.'}{' '}
+              <span aria-hidden="true">·</span> {t('chat.privacyNote')}
             </p>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div
@@ -707,7 +806,7 @@ export default function AIChat({
                   type="button"
                   onClick={() => chooseProvider('keyless')}
                   aria-pressed={provider === 'keyless'}
-                  className={`min-h-9 rounded-xl px-3 text-xs font-semibold transition-colors ${
+                  className={`min-h-8 rounded-xl px-3 text-xs font-semibold transition-colors ${
                     provider === 'keyless'
                       ? 'bg-glow-400 text-night-950 shadow-sm'
                       : 'text-mist-500 hover:text-mist-100'
@@ -719,7 +818,7 @@ export default function AIChat({
                   type="button"
                   onClick={() => chooseProvider('own-key')}
                   aria-pressed={provider === 'own-key'}
-                  className={`min-h-9 rounded-xl px-3 text-xs font-semibold transition-colors ${
+                  className={`min-h-8 rounded-xl px-3 text-xs font-semibold transition-colors ${
                     provider === 'own-key'
                       ? 'bg-glow-400 text-night-950 shadow-sm'
                       : 'text-mist-500 hover:text-mist-100'
@@ -730,27 +829,14 @@ export default function AIChat({
               </div>
 
               {provider === 'keyless' ? (
+                // The pill row below is the one model selector; this corner
+                // only keeps the Info toggle (no duplicate dropdown).
                 <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
-                  <label className="sr-only" htmlFor="keyless-model-select">
-                    Choose keyless AI model
-                  </label>
-                  <select
-                    id="keyless-model-select"
-                    value={activeKeyless.id}
-                    onChange={(e) => chooseKeylessModel(e.target.value)}
-                    className="!w-auto min-w-0 max-w-[14.5rem] !rounded-xl !py-1.5 !pl-3 !pr-7 text-xs font-medium"
-                  >
-                    {allKeylessModels.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label} ({m.badge})
-                      </option>
-                    ))}
-                  </select>
                   <button
                     type="button"
                     onClick={() => setShowModelInfo((v) => !v)}
                     aria-expanded={showModelInfo}
-                    className="hidden sm:inline-flex min-h-9 items-center rounded-xl border border-night-700 px-2.5 text-[11px] font-medium text-mist-500 hover:text-mist-100"
+                    className="inline-flex min-h-9 items-center rounded-xl border border-night-700 px-2.5 text-[11px] font-medium text-mist-500 hover:text-mist-100"
                   >
                     Info
                   </button>
@@ -771,9 +857,14 @@ export default function AIChat({
               )}
             </div>
 
-            {/* Quick Keyless Model Pills for 1-tap switching on phone & desktop */}
+            {/* Keyless model pills: the single model selector, 1-tap on
+                phone & desktop, native buttons so keyboard/a11y work. */}
             {provider === 'keyless' && (
-              <div className="mt-2 flex gap-1.5 overflow-x-auto pb-0.5">
+              <div
+                className="mt-1.5 flex gap-1.5 overflow-x-auto pb-0.5"
+                role="group"
+                aria-label="Choose keyless AI model"
+              >
                 {allKeylessModels.map((m) => {
                   const selected = m.id === activeKeyless.id;
                   return (
@@ -782,7 +873,7 @@ export default function AIChat({
                       type="button"
                       onClick={() => chooseKeylessModel(m.id)}
                       aria-pressed={selected}
-                      className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
                         selected
                           ? 'border-glow-400/60 bg-glow-500/20 text-glow-300'
                           : 'border-night-700/70 bg-night-950/40 text-mist-500 hover:text-mist-100'
@@ -799,9 +890,10 @@ export default function AIChat({
             {showModelInfo && provider === 'keyless' && (
               <p className="mt-2 rounded-xl border border-night-700/60 bg-night-950/60 px-3 py-2 text-[11px] leading-relaxed text-mist-500">
                 Active: <strong className="text-mist-100">{activeKeyless.label}</strong> —{' '}
-                {activeKeyless.note}. If one free model is busy, pick another pill above or
-                switch to <strong className="text-mist-100">Offline CBT Guide</strong> for
-                instant zero-limit replies.
+                {activeKeyless.note}. If a free model is busy, the chat automatically
+                tries the other keyless models, then the{' '}
+                <strong className="text-mist-100">Offline CBT Guide</strong> — no need
+                to resend.
               </p>
             )}
           </div>
@@ -839,7 +931,7 @@ export default function AIChat({
           )}
 
           {/* Scrollable Message Transcript */}
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3 sm:px-5 sm:py-4">
+          <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-3 py-3 sm:px-6">
             {sortedMessages.length === 0 && !loading && (
               <div className="py-2 text-center">
                 <EmptyState
@@ -894,17 +986,19 @@ export default function AIChat({
                   className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
                   <div
-                    className={`max-w-[88%] sm:max-w-[78%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-line wrap-anywhere ${
+                    className={`max-w-[92%] sm:max-w-[85%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed whitespace-pre-line wrap-anywhere ${
                       m.role === 'user'
                         ? 'rounded-br-md border border-glow-400/25 bg-glow-400/15 text-mist-50'
                         : 'rounded-bl-md border border-night-700/70 bg-night-800/80 text-mist-100'
                     }`}
                   >
-                    <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider opacity-70">
+                    <p className="mb-0.5 text-[9px] font-semibold uppercase tracking-wider opacity-70">
                       {m.role === 'user' ? 'You' : 'Reflection companion'}
                     </p>
-                    {m.content}
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    {/* Trim so leading blank lines from a model reply do
+                        not leave an empty gap at the top of the bubble. */}
+                    {m.content.trim()}
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
                       {m.role === 'assistant' ? (
                         <div className="flex items-center gap-3">
                           {speechSupported && (
@@ -963,7 +1057,7 @@ export default function AIChat({
 
             {sending && pendingUserText && (
               <div className="flex justify-end" data-testid="pending-user-message">
-                <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-glow-400/90 px-4 py-2.5 text-sm text-night-950 opacity-80">
+                <div className="max-w-[92%] sm:max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-glow-400/90 px-3.5 py-2 text-sm text-night-950 opacity-80">
                   {pendingUserText}
                 </div>
               </div>
@@ -982,7 +1076,7 @@ export default function AIChat({
 
             {sending && slowReply && (
               <div className="flex justify-start">
-                <div className="max-w-[85%]">
+                <div className="max-w-[92%] sm:max-w-[85%]">
                   <SlowReplyNotice
                     {...(provider === 'keyless'
                       ? {
@@ -1031,7 +1125,19 @@ export default function AIChat({
             </div>
           )}
 
-          {/* Error Banner with 1-Tap Recovery */}
+          {/* Calm auto-route status (model switched / offline guide used) */}
+          {routeNotice && (
+            <p
+              role="status"
+              data-testid="auto-route-notice"
+              className="mx-3 mb-2 rounded-2xl border border-night-700/70 bg-night-900/80 px-3.5 py-2.5 text-xs leading-relaxed text-mist-300 sm:mx-4"
+            >
+              {routeNotice}
+            </p>
+          )}
+
+          {/* Error Banner with 1-Tap Recovery (own-key / validation only;
+              keyless model failures auto-route instead of landing here) */}
           {error && (
             <div
               role="alert"
@@ -1049,37 +1155,11 @@ export default function AIChat({
                   </button>
                 </div>
               )}
-              {provider === 'keyless' && failedDraft && (
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {nextFallbackModel.backend !== 'local' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        chooseKeylessModel(nextFallbackModel.id);
-                        void sendWithOverride(failedDraft, nextFallbackModel.id);
-                      }}
-                      className="rounded-xl border border-glow-400/40 bg-glow-500/15 px-3 py-1.5 font-semibold text-glow-300"
-                    >
-                      Retry with {nextFallbackModel.label}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      chooseKeylessModel('local:cbt-coach');
-                      void sendWithOverride(failedDraft, 'local:cbt-coach');
-                    }}
-                    className="rounded-xl border border-night-600 bg-night-900 px-3 py-1.5 font-semibold text-mist-100"
-                  >
-                    Use Offline CBT Guide now
-                  </button>
-                </div>
-              )}
             </div>
           )}
 
           {/* Compact Composer */}
-          <div className="border-t border-night-700/70 bg-night-950/75 p-2.5 sm:p-3 rounded-b-3xl">
+          <div className="border-t border-night-700/70 bg-night-950/75 p-2 sm:p-2.5 rounded-b-3xl">
             <div className="flex w-full min-w-0 items-end gap-2">
               <button
                 type="button"
@@ -1134,7 +1214,7 @@ export default function AIChat({
               </button>
             </div>
 
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-mist-600">
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-mist-600">
               <div className="flex flex-wrap items-center gap-2">
                 {speechSupported && (
                   <button
@@ -1182,9 +1262,17 @@ export default function AIChat({
           </div>
         </div>
 
-        {/* Desktop Side Helper Rail (Uses full desktop width effectively) */}
-        <aside className="hidden min-h-0 flex-col gap-3 overflow-y-auto lg:flex">
-          <Card className="!p-4">
+        {/* Desktop Side Helper Rail (Uses full desktop width effectively).
+            Cards are shrink-0 and the rail itself scrolls: previously the
+            prompts card was flex-1 inside this column, so on shorter
+            viewports its content was squeezed/clipped at the bottom instead
+            of the rail scrolling to reveal it. */}
+        {showRail && (
+        <aside
+          aria-label="Quick support and starter prompts"
+          className="hidden min-h-0 min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain pb-1 pr-1 lg:flex"
+        >
+          <Card className="shrink-0 !p-4">
             <h2 className="mb-1.5 font-display text-base text-mist-50">Quick support</h2>
             <p className="mb-3 text-xs leading-relaxed text-mist-500">
               If reading or typing feels hard right now, switch straight to calming actions.
@@ -1213,7 +1301,7 @@ export default function AIChat({
             </div>
           </Card>
 
-          <Card className="!p-4 flex-1">
+          <Card className="shrink-0 !p-4">
             <h2 className="mb-2 font-display text-base text-mist-50">Starter prompts</h2>
             <div className="space-y-3">
               {STARTER_GROUPS.map((grp) => (
@@ -1239,6 +1327,7 @@ export default function AIChat({
             <SafetyNote compact />
           </Card>
         </aside>
+        )}
       </div>
     </Screen>
   );

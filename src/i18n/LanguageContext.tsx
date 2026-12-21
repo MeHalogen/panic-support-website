@@ -44,6 +44,7 @@ const en = {
   'nav.hospitalsHint': 'Find hospitals near you',
   'nav.settingsHint': 'Appearance, profile, and safety',
   'nav.navigation': 'Navigation',
+  'nav.skipToMain': 'Skip to main content',
   'nav.collapse': 'Collapse navigation',
   'nav.expand': 'Expand navigation',
   'nav.calmSpace': 'Calm space',
@@ -86,6 +87,12 @@ const en = {
   'about.link': 'About this app, our story',
   'chat.privacyNote':
     'Privacy: cloud AI chat sends your messages to an external AI provider (Keyless AI or OpenRouter) to generate replies. The Offline CBT Guide stays fully on this device and sends nothing.',
+  'chat.autoRouteSwitching':
+    '{from} is busy right now — trying {to} instead. No need to resend your message.',
+  'chat.autoRouteSwitched':
+    '{from} was busy, so this reply came from {to}.',
+  'chat.autoRouteOffline':
+    'The free models are busy right now, so this reply came from the Offline CBT Guide on your device.',
   'auth.verifyTitle': 'Verify your email',
   'auth.verifyBody':
     'We sent a verification link to your email. Open it, then come back here. This keeps fake and bot accounts out of your space. Link sent to:',
@@ -133,6 +140,12 @@ const en = {
   'dash.toolbox': 'My toolbox',
   'dash.toolboxEdit': 'Edit',
   'dash.toolboxDone': 'Done',
+  'empty.notesTitle': 'No notes yet',
+  'empty.notesBody': 'Nothing here yet — write your first note when you feel ready. A few taps is enough.',
+  'empty.notesCta': 'Write your first note',
+  'empty.episodesTitle': 'No episodes logged yet',
+  'empty.episodesBody': 'Nothing here yet — log an episode when you feel ready. Each record helps you notice patterns over time.',
+  'empty.episodesCta': 'Log your first episode',
   'dash.toolboxEmpty': 'Pin the tools you use most so they are one tap away.',
   'dash.toolboxPin': 'Pin',
   'dash.toolboxUnpin': 'Unpin',
@@ -308,6 +321,7 @@ const bn: Partial<Record<StringKey, string>> = {
   'nav.hospitalsHint': 'আপনার কাছের হাসপাতাল খুঁজুন',
   'nav.settingsHint': 'চেহারা, প্রোফাইল ও নিরাপত্তা',
   'nav.navigation': 'নেভিগেশন',
+  'nav.skipToMain': 'মূল বিষয়বস্তুতে যান',
   'nav.collapse': 'নেভিগেশন ছোট করুন',
   'nav.expand': 'নেভিগেশন বড় করুন',
   'nav.calmSpace': 'শান্ত জায়গা',
@@ -350,6 +364,12 @@ const bn: Partial<Record<StringKey, string>> = {
   'about.link': 'এই অ্যাপ সম্পর্কে, আমাদের গল্প',
   'chat.privacyNote':
     'গোপনীয়তা: ক্লাউড AI চ্যাট উত্তর তৈরির জন্য আপনার বার্তা বাইরের AI প্রোভাইডারের কাছে পাঠায় (Keyless AI বা OpenRouter)। Offline CBT Guide সম্পূর্ণ এই ডিভাইসেই থাকে, কিছুই পাঠায় না।',
+  'chat.autoRouteSwitching':
+    '{from} এখন ব্যস্ত আছে — তার বদলে {to} দিয়ে চেষ্টা করছি। আপনার বার্তা আবার পাঠাতে হবে না।',
+  'chat.autoRouteSwitched':
+    '{from} ব্যস্ত ছিল, তাই এই উত্তরটি {to} থেকে এসেছে।',
+  'chat.autoRouteOffline':
+    'ফ্রি মডেলগুলো এখন ব্যস্ত আছে, তাই এই উত্তরটি আপনার ডিভাইসের Offline CBT Guide থেকে এসেছে।',
   'auth.verifyTitle': 'আপনার ইমেইল যাচাই করুন',
   'auth.verifyBody':
     'আমরা আপনার ইমেইলে একটি যাচাই লিংক পাঠিয়েছি। লিংকটি খুলে এখানে ফিরে আসুন। এতে ভুয়া ও বট অ্যাকাউন্ট আপনার জায়গায় ঢুকতে পারে না। লিংক পাঠানো হয়েছে:',
@@ -397,6 +417,12 @@ const bn: Partial<Record<StringKey, string>> = {
   'dash.toolbox': 'আমার টুলবক্স',
   'dash.toolboxEdit': 'সম্পাদনা',
   'dash.toolboxDone': 'হয়েছে',
+  'empty.notesTitle': 'এখনও কোনো নোট নেই',
+  'empty.notesBody': 'এখানে এখনও কিছু নেই — প্রস্তুত মনে হলে আপনার প্রথম নোটটি লিখুন। কয়েকটি ট্যাপই যথেষ্ট।',
+  'empty.notesCta': 'প্রথম নোট লিখুন',
+  'empty.episodesTitle': 'এখনও কোনো এপিসোড লেখা হয়নি',
+  'empty.episodesBody': 'এখানে এখনও কিছু নেই — প্রস্তুত মনে হলে একটি এপিসোড লিখে রাখুন। প্রতিটি রেকর্ড সময়ের সাথে ধরন বুঝতে সাহায্য করে।',
+  'empty.episodesCta': 'প্রথম এপিসোড লিখুন',
   'dash.toolboxEmpty': 'যে টুলগুলো সবচেয়ে বেশি ব্যবহার করেন সেগুলো পিন করুন, এক ট্যাপেই পাবেন।',
   'dash.toolboxPin': 'পিন',
   'dash.toolboxUnpin': 'আনপিন',

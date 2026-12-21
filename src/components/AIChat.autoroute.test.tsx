@@ -1,0 +1,229 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import AIChat from './AIChat';
+import { addItem } from '../lib/db';
+import { KEYLESS_ATTEMPT_TIMEOUT_MS } from '../lib/keylessAutoRoute';
+
+vi.mock('../context/AuthContext', () => ({
+  useAuth: () => ({ user: { uid: 'u1' } }),
+}));
+vi.mock('../hooks/useCollection', () => ({
+  useCollection: () => ({ items: [], loading: false, error: '' }),
+}));
+vi.mock('../hooks/useSyncedSettings', () => ({
+  getStoredKey: () => '',
+  getStoredModel: () => 'openrouter/free',
+  useSyncedSettings: () => ({ enabled: false, error: '' }),
+}));
+vi.mock('../lib/db', () => ({
+  addItem: vi.fn().mockResolvedValue({ id: 'new' }),
+  clearUserCollection: vi.fn(),
+}));
+vi.mock('../lib/chatProvider', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/chatProvider')>();
+  return { ...actual, fetchLiveKeylessModels: vi.fn().mockResolvedValue([]) };
+});
+
+function reply(text: string): Response {
+  return new Response(
+    JSON.stringify({ choices: [{ message: { content: text } }] }),
+    {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    },
+  );
+}
+
+function modelOf(call: unknown[]): string {
+  const init = call[1] as RequestInit;
+  return (JSON.parse(String(init.body)) as { model: string }).model;
+}
+
+function savedMessages() {
+  return vi
+    .mocked(addItem)
+    .mock.calls.map((c) => c[2] as { role: string; content: string });
+}
+
+async function sendHello() {
+  fireEvent.change(screen.getByRole('textbox'), {
+    target: { value: 'hello there' },
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  });
+}
+
+describe('AIChat keyless auto-route', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    localStorage.setItem('psw_chat_provider', 'keyless');
+    vi.mocked(addItem).mockClear();
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('routes past a rate-limited model automatically, saving the user message once', async () => {
+    // Default selection is Gemma 4 31B; it rate-limits, Mistral answers.
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('', { status: 429 }))
+      .mockResolvedValueOnce(reply('A calm Mistral answer.'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AIChat onSettings={() => undefined} />);
+    await sendHello();
+
+    expect(fetchMock.mock.calls.map(modelOf)).toEqual([
+      'gemma4:31b',
+      'mistral-Nemo-Instruct-2407',
+    ]);
+    const saved = savedMessages();
+    expect(saved.filter((m) => m.role === 'user')).toHaveLength(1);
+    expect(saved.filter((m) => m.role === 'user')[0].content).toBe(
+      'hello there',
+    );
+    expect(saved.filter((m) => m.role === 'assistant')).toEqual([
+      expect.objectContaining({ content: 'A calm Mistral answer.' }),
+    ]);
+    // Calm switched-model notice instead of the pink banner + manual retry.
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByTestId('auto-route-notice')).toHaveTextContent(
+      'Gemma 4 31B was busy, so this reply came from Mistral Nemo.',
+    );
+    expect(screen.queryByRole('button', { name: /^Retry with / })).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Use Offline CBT Guide now' }),
+    ).toBeNull();
+  });
+
+  it('routes past an empty "could not generate" reply instead of saving it', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(reply(''))
+      .mockResolvedValueOnce(reply('A real answer.'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AIChat onSettings={() => undefined} />);
+    await sendHello();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const saved = savedMessages();
+    expect(saved.filter((m) => m.role === 'user')).toHaveLength(1);
+    expect(saved.filter((m) => m.role === 'assistant')[0].content).toBe(
+      'A real answer.',
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('tries the selected model first, then the chain in order', async () => {
+    localStorage.setItem('psw_keyless_model', 'llm7:gpt-oss:20b');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('', { status: 429 }))
+      .mockResolvedValueOnce(new Response('', { status: 500 }))
+      .mockResolvedValueOnce(reply('Gemma answer.'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AIChat onSettings={() => undefined} />);
+    await sendHello();
+
+    expect(fetchMock.mock.calls.map(modelOf)).toEqual([
+      'gpt-oss:20b',
+      'mistral-Nemo-Instruct-2407',
+      'gemma4:31b',
+    ]);
+    expect(savedMessages().filter((m) => m.role === 'user')).toHaveLength(1);
+    expect(screen.getByTestId('auto-route-notice')).toHaveTextContent(
+      'GPT-OSS 20B was busy, so this reply came from Gemma 4 31B.',
+    );
+  });
+
+  it('answers with the Offline CBT Guide when every keyless model fails', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response('', { status: 500 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AIChat onSettings={() => undefined} />);
+    await sendHello();
+
+    expect(fetchMock.mock.calls.map(modelOf)).toEqual([
+      'gemma4:31b',
+      'mistral-Nemo-Instruct-2407',
+      'gpt-oss:20b',
+      'openai',
+      'ovh-reasoning',
+    ]);
+    const saved = savedMessages();
+    expect(saved.filter((m) => m.role === 'user')).toHaveLength(1);
+    const assistant = saved.filter((m) => m.role === 'assistant');
+    expect(assistant).toHaveLength(1);
+    expect(assistant[0].content).toContain('I hear you.');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByTestId('auto-route-notice')).toHaveTextContent(
+      'this reply came from the Offline CBT Guide',
+    );
+    expect(screen.queryByRole('button', { name: /^Retry with / })).toBeNull();
+  });
+
+  it('routes to the next model when the selected one times out', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    try {
+      const hangingFetch = (
+        _url: string,
+        init?: RequestInit,
+      ): Promise<Response> =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError')),
+          );
+        });
+      const fetchMock = vi
+        .fn()
+        .mockImplementationOnce(hangingFetch)
+        .mockResolvedValueOnce(reply('Answer after timeout.'));
+      vi.stubGlobal('fetch', fetchMock);
+
+      render(<AIChat onSettings={() => undefined} />);
+      await sendHello();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(KEYLESS_ATTEMPT_TIMEOUT_MS);
+      });
+
+      expect(fetchMock.mock.calls.map(modelOf)).toEqual([
+        'gemma4:31b',
+        'mistral-Nemo-Instruct-2407',
+      ]);
+      const saved = savedMessages();
+      expect(saved.filter((m) => m.role === 'user')).toHaveLength(1);
+      expect(saved.filter((m) => m.role === 'assistant')[0].content).toBe(
+        'Answer after timeout.',
+      );
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows the switched-model notice in Bangla when Bangla is selected', async () => {
+    localStorage.setItem('psw_language', 'bn');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('', { status: 429 }))
+      .mockResolvedValueOnce(reply('A calm answer.'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AIChat onSettings={() => undefined} />);
+    await sendHello();
+
+    expect(screen.getByTestId('auto-route-notice')).toHaveTextContent(
+      'ব্যস্ত ছিল',
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});

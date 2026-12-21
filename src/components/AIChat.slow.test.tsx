@@ -116,13 +116,22 @@ describe('AIChat slow replies', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('keeps the normal error path when the request fails on its own', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 500 })));
+  it('auto-routes to the offline guide when every model fails on its own', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('', { status: 500 }));
+    vi.stubGlobal('fetch', fetchMock);
 
     render(<AIChat onSettings={() => undefined} />);
     await sendHello();
-    expect(screen.getByRole('alert')).toHaveTextContent('temporarily unavailable');
-    expect(addItem).not.toHaveBeenCalled();
+    // All five cloud keyless models are tried automatically, then the
+    // Offline CBT Guide answers — no pink banner, no manual retry.
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByTestId('auto-route-notice')).toHaveTextContent(
+      'Offline CBT Guide',
+    );
+    const saved = vi.mocked(addItem).mock.calls.map((c) => c[2] as { role: string });
+    expect(saved.filter((m) => m.role === 'user')).toHaveLength(1);
+    expect(saved.filter((m) => m.role === 'assistant')).toHaveLength(1);
   });
 
   it('hides the notice while a retry is running and shows it again if that is slow too', async () => {
